@@ -1,0 +1,48 @@
+name: TM nightly run -> weekly HubSpot ticket
+
+on:
+  schedule:
+    # Twice on purpose: GitHub can start schedules late or skip them, and every run is
+    # safe to repeat (it only adds what is missing). 04:00 / 06:00 UTC = 05:00 / 07:00
+    # Copenhagen in winter, 06:00 / 08:00 in summer. The run emails arrive ~00:25-02:15.
+    - cron: '0 4 * * *'
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (read only, write nothing to HubSpot)"
+        type: boolean
+        default: true
+      week:
+        description: "Only this week: its Tuesday (YYYY-MM-DD). Blank = previous + current week."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tm-nightly-email-run-digest
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+      - name: Update the weekly ticket
+        env:
+          HUBSPOT_ACCESS_TOKEN: ${{ secrets.HUBSPOT_ACCESS_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          WEEK: ${{ inputs.week }}
+        # Public repo: the script logs counts only, never case refs or email text.
+        run: |
+          ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ -n "$WEEK" ]; then ARGS="$ARGS --week $WEEK"; fi
+          python src/digest.py $ARGS
