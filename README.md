@@ -13,13 +13,14 @@ Plan and decisions: [Notion – Collect all Trademark skipped Invoice / RNOT in 
 3. Keeps one ticket per week (email dates Tuesday to Monday) in CX>OX/LT, stage AWAITING CX, owner DT:
    - **Description**: the causes, in the email's exact wording, with the company and trademark cases under each (all cases of the week, no duplicates).
    - **Notes**: one note per email date with that night's prod-run text of both emails. A night with no email gets a "No prod run email found" note.
-4. Runs every morning (GitHub Actions, twice). Each run is safe to repeat: it finds the week's ticket and notes, and only adds what is missing. It also checks the previous week, so a missed Monday is caught up on Tuesday.
+4. Posts once per email date in #trademark-ops: the email date, the ticket (linked) and ✅ / ⚠️ per email. No case refs or company names. A failed run posts ❌ with a link to the run.
+5. Runs every morning (GitHub Actions, twice). Each run is safe to repeat: it finds the week's ticket and notes, and only adds what is missing. It also checks the previous week, so a missed Monday is caught up on Tuesday.
 
 ## Public repo rules
 
 - No data in the repo. Test data uses made-up companies and refs.
 - Logs show counts only, never case refs, company names or email text (Actions logs of a public repo are public).
-- Secret: `HUBSPOT_ACCESS_TOKEN` (private app token with `conversations.read` and `tickets`).
+- Secrets: `HUBSPOT_ACCESS_TOKEN` (private app token with `conversations.read` and `tickets`; if it is ever rotated, update it here too) and `SLACK_WEBHOOK_URL` (#trademark-ops incoming webhook).
 
 ## Run it
 
@@ -29,6 +30,6 @@ HUBSPOT_ACCESS_TOKEN=... python src/digest.py --dry-run --week 2026-12-01 --out 
 python src/digest.py                                                                   # real run (what the schedule does)
 ```
 
-`--now 2026-12-07T08:00` acts as if it were that Copenhagen time (testing).
+`--post-date 2026-12-07` (re)sends only the Slack post for that email date. `--now 2026-12-07T08:00` acts as if it were that Copenhagen time (testing).
 
 No dependencies beyond the Python 3.11 standard library.

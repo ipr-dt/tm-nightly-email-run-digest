@@ -44,6 +44,8 @@ SUBJECTS = {                                 # kind -> subject prefix (date foll
 KIND_TITLE = {"rnot": "RenewalNotification email", "inv": "Invoice email"}
 TEST_COMPANY = "AIP Genius Test FZ-LLC"      # other environment, ~00:00 message (H3v)
 PLAN_URL = "https://app.notion.com/p/42fff6354f858099b6b7cb9c622f1273"
+PORTAL_ID = "8124475"
+SLACK_ENV = "SLACK_WEBHOOK_URL"              # #trademark-ops incoming webhook
 
 TICKET = {
     "hs_pipeline": "901116074",              # CX>OX/LT
@@ -242,6 +244,49 @@ def build_description(start: date, due: list[date], prod: dict[tuple[str, date],
     return "\n".join(out).rstrip() + "\n"
 
 
+def ticket_url(ticket_id: str) -> str:
+    return f"https://app.hubspot.com/contacts/{PORTAL_ID}/record/0-5/{ticket_id}"
+
+
+def slack_escape(t: str) -> str:
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_post_text(d: date, got: dict[str, "Message"], subject: str, url: str) -> str:
+    """Daily post: email date, ticket link, and whether each prod email arrived. No case data."""
+    parts = []
+    for kind, label in (("rnot", "RenewalNotification email"), ("inv", "Invoice email")):
+        m = got.get(kind)
+        parts.append(f"{label} ✅ {m.received.astimezone(CPH):%H:%M}" if m else f"{label} ⚠️ not found")
+    return (f"📬 *TM nightly run – email date {d.isoformat()}*\n"
+            f"Ticket: <{url}|{slack_escape(subject)}>\n"
+            + " · ".join(parts))
+
+
+def failure_post_text(run_url: str) -> str:
+    return (f"❌ *TM nightly run digest failed* – <{run_url}|GitHub run>\n"
+            "The HubSpot ticket may be missing a note; the next run catches up once the cause is fixed.")
+
+
+def send_slack(text: str) -> bool:
+    """Post to #trademark-ops. Never raises: a Slack problem must not stop the HubSpot part."""
+    url = os.environ.get(SLACK_ENV)
+    if not url:
+        print("slack: webhook not set, post skipped")
+        return False
+    req = urllib.request.Request(url, data=json.dumps({"text": text}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+        print("slack: posted")
+        return True
+    except Exception as e:  # noqa: BLE001
+        code = getattr(e, "code", type(e).__name__)
+        print(f"slack: post failed ({code})")
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # HubSpot
 # --------------------------------------------------------------------------- #
@@ -407,6 +452,9 @@ def run_week(hs: HubSpot, start: date, now: datetime, msgs: list[Message],
         for d, text, when in to_add:
             (wdir / "notes" / f"{d.isoformat()}.txt").write_text(
                 f"Note timestamp: {when.isoformat()}\n\n{text}")
+            (wdir / "slack").mkdir(exist_ok=True)
+            (wdir / "slack" / f"{d.isoformat()}.txt").write_text(
+                slack_post_text(d, day_msgs(prod, d), subject, ticket_url(ticket_id or "NEW")))
 
     if dry_run:
         return
@@ -418,6 +466,28 @@ def run_week(hs: HubSpot, start: date, now: datetime, msgs: list[Message],
         hs.update_description(ticket_id, desc)
     for d, text, when in sorted(to_add):
         hs.add_note(ticket_id, text, when)
+        # One post per email date, after its note is on the ticket.
+        send_slack(slack_post_text(d, day_msgs(prod, d), subject, ticket_url(ticket_id)))
+
+
+def day_msgs(prod: dict[tuple[str, date], Message], d: date) -> dict[str, Message]:
+    return {k: prod[(k, d)] for k in SUBJECTS if (k, d) in prod}
+
+
+def repost(hs: HubSpot, d: date, msgs: list[Message], dry_run: bool) -> int:
+    """(Re)send the Slack post for one email date. Touches nothing in HubSpot."""
+    start = week_start(d)
+    subject = ticket_subject(start)
+    ticket_id = hs.find_ticket(subject)
+    if not ticket_id:
+        print(f"no ticket for the week of {d.isoformat()}", file=sys.stderr)
+        return 1
+    prod = pick_prod([m for m in msgs if m.email_date == d])
+    text = slack_post_text(d, day_msgs(prod, d), subject, ticket_url(ticket_id))
+    if dry_run:
+        print("slack: dry run, not posted")
+        return 0
+    return 0 if send_slack(text) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -426,7 +496,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="write the ticket and notes as text files here (local use only)")
     ap.add_argument("--now", help="TESTING: act as if it were this Copenhagen time, e.g. 2026-12-07T08:00")
     ap.add_argument("--week", help="only this week (its Tuesday, YYYY-MM-DD)")
+    ap.add_argument("--post-date", help="only (re)send the Slack post for this email date; no HubSpot writes")
+    ap.add_argument("--failure-post", metavar="RUN_URL", help="only send the ❌ failure post (used by the workflow)")
     a = ap.parse_args(argv)
+
+    if a.failure_post:
+        return 0 if send_slack(failure_post_text(a.failure_post)) else 1
 
     token = os.environ.get("HUBSPOT_ACCESS_TOKEN")
     if not token:
@@ -442,6 +517,10 @@ def main(argv: list[str] | None = None) -> int:
         weeks = [cur - timedelta(days=7), cur]   # previous week too, to catch up a missed Monday
 
     hs = HubSpot(token)
+    if a.post_date:
+        d = date.fromisoformat(a.post_date)
+        since = datetime.combine(d - timedelta(days=2), dtime(0, 0), timezone.utc)
+        return repost(hs, d, hs.run_messages(since), a.dry_run)
     # Email for date D is sent around D 00:00-03:00 Copenhagen = D-1 23:00 UTC onwards.
     since = datetime.combine(weeks[0] - timedelta(days=1), dtime(0, 0), timezone.utc)
     msgs = hs.run_messages(since)

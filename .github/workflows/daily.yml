@@ -17,6 +17,10 @@ on:
         description: "Only this week: its Tuesday (YYYY-MM-DD). Blank = previous + current week."
         type: string
         default: ""
+      post_date:
+        description: "Only (re)send the Slack post for this email date (YYYY-MM-DD). No HubSpot writes."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -38,6 +42,8 @@ jobs:
       - name: Update the weekly ticket
         env:
           HUBSPOT_ACCESS_TOKEN: ${{ secrets.HUBSPOT_ACCESS_TOKEN }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          POST_DATE: ${{ inputs.post_date }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
           WEEK: ${{ inputs.week }}
         # Public repo: the script logs counts only, never case refs or email text.
@@ -45,4 +51,11 @@ jobs:
           ARGS=""
           if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ -n "$WEEK" ]; then ARGS="$ARGS --week $WEEK"; fi
+          if [ -n "$POST_DATE" ]; then ARGS="$ARGS --post-date $POST_DATE"; fi
           python src/digest.py $ARGS
+      - name: Post failure to Slack
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python src/digest.py --failure-post "$RUN_URL"

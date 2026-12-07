@@ -101,5 +101,23 @@ class Notes(unittest.TestCase):
         self.assertIn("No prod run email found.", text)      # invoice part absent
 
 
+class Slack(unittest.TestCase):
+    def test_post(self):
+        d = date(2026, 12, 7)
+        m = msg("rnot", d, 23, PROD)          # 23:00 UTC the day before = 00:00 CET
+        text = dg.slack_post_text(d, {"rnot": m}, dg.ticket_subject(date(2026, 12, 1)), dg.ticket_url("123"))
+        self.assertIn("email date 2026-12-07", text)
+        self.assertIn("<https://app.hubspot.com/contacts/8124475/record/0-5/123|TM nightly run", text)
+        self.assertIn("RenewalNotification email ✅ 00:00", text)
+        self.assertIn("Invoice email ⚠️ not found", text)
+        self.assertNotIn("R-20-T-", text)       # no case data in Slack
+        self.assertNotIn("Acme", text)
+
+    def test_no_webhook_is_not_fatal(self):
+        import os
+        os.environ.pop(dg.SLACK_ENV, None)
+        self.assertFalse(dg.send_slack("x"))
+
+
 if __name__ == "__main__":
     unittest.main()
