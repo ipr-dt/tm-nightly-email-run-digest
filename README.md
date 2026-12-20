@@ -14,7 +14,7 @@ Plan and decisions: [Notion – Collect all Trademark skipped Invoice / RNOT in 
    - **Description**: the causes, in the email's exact wording, with the company and trademark cases under each (all cases of the week, no duplicates).
    - **Notes**: one note per email date with that night's prod-run text of both emails. A night with no email gets a "No prod run email found" note.
 4. Posts once per email date in #trademark-ops: the email date, the ticket (linked) and ✅ / ⚠️ per email. No case refs or company names. A failed run posts ❌ with a link to the run.
-5. Runs every morning (GitHub Actions, twice). Each run is safe to repeat: it finds the week's ticket and notes, and only adds what is missing. It also checks the previous week, so a missed Monday is caught up on Tuesday.
+5. Runs every morning: a Claude cloud scheduled task at 05:00, 07:00 and 08:30 Copenhagen, plus GitHub Actions at 10:00 UTC as a backstop. Each run is safe to repeat: it finds the week's ticket and notes, and only adds what is missing. It also checks the previous week, so a missed Monday is caught up on Tuesday.
 
 ## Public repo rules
 
