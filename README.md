@@ -32,4 +32,6 @@ python src/digest.py                                                            
 
 `--post-date 2026-12-07` (re)sends only the Slack post for that email date. `--now 2026-12-07T08:00` acts as if it were that Copenhagen time (testing).
 
+The Claude cloud scheduled task follows [TASK.md](TASK.md): tests → script → counts-only summary; on failure it sends the ❌ post and stops.
+
 No dependencies beyond the Python 3.11 standard library.
