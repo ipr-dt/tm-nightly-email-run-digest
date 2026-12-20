@@ -94,11 +94,116 @@ class Notes(unittest.TestCase):
     def test_roundtrip(self):
         d = date(2026, 12, 7)
         text = dg.note_text(d, {"rnot": msg("rnot", d, 23, PROD)})
-        self.assertEqual(dg.classify_note(dg.to_html(text)), (d, "run"))
+        self.assertEqual(dg.classify_note(dg.to_html(text)), (d, frozenset({"rnot"})))
         miss = dg.missing_note_text(d).replace("{checked}", "x")
-        self.assertEqual(dg.classify_note(dg.to_html(miss)), (d, "missing"))
+        self.assertEqual(dg.classify_note(dg.to_html(miss)), (d, frozenset()))
         self.assertIsNone(dg.classify_note("<p>Some other note</p>"))
         self.assertIn("No prod run email found.", text)      # invoice part absent
+
+
+    def test_both_kinds_read_back(self):
+        d = date(2026, 12, 7)
+        text = dg.note_text(d, {"rnot": msg("rnot", d, 23, PROD), "inv": msg("inv", d, 23, "")})
+        self.assertEqual(dg.classify_note(dg.to_html(text)), (d, frozenset({"rnot", "inv"})))
+
+    def test_follow_up_holds_only_the_late_email(self):
+        d = date(2026, 12, 7)
+        text = dg.note_text(d, {"inv": msg("inv", d, 23, "")}, follow_up=True)
+        self.assertIn("Added later", text)
+        self.assertNotIn("RenewalNotification", text)
+        self.assertNotIn("No prod run email found", text)
+        self.assertEqual(dg.classify_note(dg.to_html(text)), (d, frozenset({"inv"})))
+
+
+D = date(2026, 12, 15)                                   # a Tuesday
+NOW = datetime(2026, 12, 15, 5, 0, tzinfo=dg.CPH)
+
+
+class PlanNotes(unittest.TestCase):
+    """F4: a date is done only when both emails are on its notes."""
+
+    def prod(self, *kinds):
+        return {(k, D): msg(k, D, 23, PROD if k == "rnot" else "") for k in kinds}
+
+    def test_both_in_one_note(self):
+        notes = dg.plan_notes([D], self.prod("rnot", "inv"), {}, NOW)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(dg.classify_note(dg.to_html(notes[0][1]))[1], {"rnot", "inv"})
+
+    def test_only_rnot_then_invoice_later(self):
+        first = dg.plan_notes([D], self.prod("rnot"), {}, NOW)
+        self.assertEqual(len(first), 1)
+        self.assertIn("No prod run email found.", first[0][1])         # invoice not in yet
+        have = {D: set(dg.classify_note(dg.to_html(first[0][1]))[1])}
+        self.assertEqual(have, {D: {"rnot"}})
+        second = dg.plan_notes([D], self.prod("rnot", "inv"), have, NOW)
+        self.assertEqual(len(second), 1)
+        self.assertIn("Invoice creation", second[0][1])
+        self.assertNotIn("RenewalNotification creation", second[0][1])  # not repeated
+        have[D] |= dg.classify_note(dg.to_html(second[0][1]))[1]
+        self.assertEqual(dg.plan_notes([D], self.prod("rnot", "inv"), have, NOW), [])
+
+    def test_only_invoice_then_rnot_later(self):
+        first = dg.plan_notes([D], self.prod("inv"), {}, NOW)
+        have = {D: set(dg.classify_note(dg.to_html(first[0][1]))[1])}
+        second = dg.plan_notes([D], self.prod("rnot", "inv"), have, NOW)
+        self.assertEqual(len(second), 1)
+        self.assertIn("RenewalNotification creation", second[0][1])
+        self.assertNotIn("Invoice creation", second[0][1])
+
+    def test_missing_note_then_emails(self):
+        miss = dg.plan_notes([D], {}, {}, NOW)                          # 05:00, nothing in
+        self.assertEqual(len(miss), 1)
+        self.assertIn("No prod run email found for", miss[0][1])
+        have = {D: set(dg.classify_note(dg.to_html(miss[0][1]))[1])}   # {} -> empty set
+        self.assertEqual(dg.plan_notes([D], {}, have, NOW), [])         # no second "missing"
+        full = dg.plan_notes([D], self.prod("rnot", "inv"), have, NOW)
+        self.assertEqual(len(full), 1)
+        self.assertNotIn("Added later", full[0][1])                     # first note with email text
+        self.assertEqual(dg.classify_note(dg.to_html(full[0][1]))[1], {"rnot", "inv"})
+
+    def test_old_style_notes_count_as_done(self):
+        # notes written before this change hold both sections with "Received:" lines
+        old = dg.note_text(D, {"rnot": msg("rnot", D, 23, PROD), "inv": msg("inv", D, 23, "")})
+        have = {D: set(dg.classify_note(dg.to_html(old))[1])}
+        self.assertEqual(dg.plan_notes([D], self.prod("rnot", "inv"), have, NOW), [])
+
+
+class FakeHubSpot:
+    def __init__(self):
+        self.tickets, self.notes = {}, {}
+
+    def find_ticket(self, subject):
+        return next((i for i, s in self.tickets.items() if s == subject), None)
+
+    def create_ticket(self, subject, description):
+        tid = str(len(self.tickets) + 1)
+        self.tickets[tid], self.notes[tid] = subject, []
+        return tid
+
+    def update_description(self, ticket_id, description):
+        pass
+
+    def ticket_notes(self, ticket_id):
+        return list(self.notes.get(ticket_id, []))
+
+    def add_note(self, ticket_id, text, when):
+        self.notes[ticket_id].append(dg.to_html(text))
+
+
+class RunWeek(unittest.TestCase):
+    def test_05_07_0830_runs(self):
+        import os
+        os.environ.pop(dg.SLACK_ENV, None)
+        hs, start = FakeHubSpot(), dg.week_start(D)
+        rnot, inv = msg("rnot", D, 23, PROD), msg("inv", D, 23, "")
+        dg.run_week(hs, start, NOW, [rnot], False, None)                # 05:00: RNOT only
+        dg.run_week(hs, start, NOW, [rnot, inv], False, None)           # 07:00: invoice in
+        dg.run_week(hs, start, NOW, [rnot, inv], False, None)           # 08:30: nothing new
+        notes = [dg.from_html(n) for n in hs.notes["1"]]
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(sum(n.count("=== Automatic trademark RenewalNotification") for n in notes), 1)
+        self.assertEqual(sum(n.count("Received:") for n in notes), 2)
 
 
 class Slack(unittest.TestCase):

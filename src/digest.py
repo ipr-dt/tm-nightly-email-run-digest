@@ -9,7 +9,9 @@ and keeps ONE ticket per week (email dates Tuesday-Monday) up to date:
   - one note per email date with that night's prod-run email text.
 
 Every run is safe to repeat: it finds the week's ticket and its notes, and only adds
-what is missing. A day the schedule skips is caught up by the next run.
+what is missing. A day the schedule skips is caught up by the next run. A date is done
+only when both emails are on its notes: an email that arrives after the date's first
+note is added later as its own note, without repeating the other (F4).
 
 Public repo: never print case refs, company names or email text. Logs = counts only.
 """
@@ -148,13 +150,18 @@ def note_header(d: date) -> str:
     return f"Email date: {d.isoformat()}"
 
 
-def note_text(d: date, msgs: dict[str, Message]) -> str:
+def note_text(d: date, msgs: dict[str, Message], follow_up: bool = False) -> str:
+    """First note of a date: both emails (an absent one says so).
+    Follow-up note (F4): only the email(s) that arrived after the first note."""
     parts = [note_header(d), ""]
+    if follow_up:
+        parts += ["Added later: this email arrived after the first note for this date.", ""]
     for kind in ("rnot", "inv"):
         m = msgs.get(kind)
         title = SUBJECTS[kind] + d.isoformat()
         if not m:
-            parts += [f"=== {title} ===", "No prod run email found.", ""]
+            if not follow_up:
+                parts += [f"=== {title} ===", "No prod run email found.", ""]
             continue
         rec = m.received.astimezone(CPH).strftime("%Y-%m-%d %H:%M %Z")
         parts += [f"=== {title} ===", f"Received: {rec}", "", m.text.strip(), ""]
@@ -176,14 +183,17 @@ def from_html(body: str) -> str:
     return html.unescape(t)
 
 
-def classify_note(body_html: str) -> tuple[date, str] | None:
-    """(email date, 'run' | 'missing') for a note this tool wrote, else None."""
+def classify_note(body_html: str) -> tuple[date, frozenset[str]] | None:
+    """(email date, kinds whose email text is on the note) for a note this tool wrote, else None.
+    A "No prod run email found" note (or section) holds no kind."""
     t = from_html(body_html)
     m = re.search(r"Email date: (\d{4}-\d{2}-\d{2})", t)
     if not m:
         return None
     d = date.fromisoformat(m[1])
-    return d, ("run" if "=== Automatic trademark" in t else "missing")
+    kinds = frozenset(k for k, prefix in SUBJECTS.items()
+                      if re.search(r"=== " + re.escape(prefix) + r"\d{4}-\d{2}-\d{2} ===\s*Received:", t))
+    return d, kinds
 
 
 def ticket_subject(start: date) -> str:
@@ -416,23 +426,14 @@ def run_week(hs: HubSpot, start: date, now: datetime, msgs: list[Message],
     desc = build_description(start, due, prod)
 
     ticket_id = hs.find_ticket(subject)
-    have_run, have_missing = set(), set()
+    have: dict[date, set[str]] = {}
     if ticket_id:
         for body in hs.ticket_notes(ticket_id):
             c = classify_note(body)
             if c:
-                (have_run if c[1] == "run" else have_missing).add(c[0])
+                have.setdefault(c[0], set()).update(c[1])
 
-    to_add: list[tuple[date, str, datetime]] = []
-    for d in due:
-        got = {k: prod[(k, d)] for k in SUBJECTS if (k, d) in prod}
-        if got and d not in have_run:
-            when = max(m.received for m in got.values())
-            to_add.append((d, note_text(d, got), when))
-        elif not got and d not in have_run and d not in have_missing and missing_due(d, now):
-            text = missing_note_text(d).replace(
-                "{checked}", now.astimezone(CPH).strftime("%Y-%m-%d %H:%M %Z"))
-            to_add.append((d, text, datetime.combine(d, MISSING_AFTER, CPH).astimezone(timezone.utc)))
+    to_add = plan_notes(due, prod, have, now)
 
     if ticket_id and not to_add:
         # Every due night already has its note: nothing new, leave the ticket as it is
@@ -468,6 +469,31 @@ def run_week(hs: HubSpot, start: date, now: datetime, msgs: list[Message],
         hs.add_note(ticket_id, text, when)
         # One post per email date, after its note is on the ticket.
         send_slack(slack_post_text(d, day_msgs(prod, d), subject, ticket_url(ticket_id)))
+
+
+def plan_notes(due: list[date], prod: dict[tuple[str, date], Message],
+               have: dict[date, set[str]], now: datetime) -> list[tuple[date, str, datetime]]:
+    """Notes to add. have = email date -> kinds already on the ticket's notes
+    (a date with only a "missing" note maps to an empty set).
+
+    F4: a date is done only when BOTH emails are on its notes. An email that arrives
+    after the date's first note gets its own follow-up note; what is there is not repeated."""
+    to_add: list[tuple[date, str, datetime]] = []
+    for d in due:
+        got = day_msgs(prod, d)
+        on_ticket = have.get(d, set())
+        new = {k: m for k, m in got.items() if k not in on_ticket}
+        if new:
+            when = max(m.received for m in new.values())
+            if on_ticket:      # some email text already there -> only the late one(s)
+                to_add.append((d, note_text(d, new, follow_up=True), when))
+            else:              # first note with email text (a "missing" note may exist)
+                to_add.append((d, note_text(d, got), when))
+        elif not got and d not in have and missing_due(d, now):
+            text = missing_note_text(d).replace(
+                "{checked}", now.astimezone(CPH).strftime("%Y-%m-%d %H:%M %Z"))
+            to_add.append((d, text, datetime.combine(d, MISSING_AFTER, CPH).astimezone(timezone.utc)))
+    return to_add
 
 
 def day_msgs(prod: dict[tuple[str, date], Message], d: date) -> dict[str, Message]:
