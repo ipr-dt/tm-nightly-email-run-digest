@@ -2,11 +2,10 @@ name: TM nightly run -> weekly HubSpot ticket
 
 on:
   schedule:
-    # Twice on purpose: GitHub can start schedules late or skip them, and every run is
-    # safe to repeat (it only adds what is missing). 04:00 / 06:00 UTC = 05:00 / 07:00
-    # Copenhagen in winter, 06:00 / 08:00 in summer. The run emails arrive ~00:25-02:15.
-    - cron: '0 4 * * *'
-    - cron: '0 6 * * *'
+    # Backstop only: the Claude cloud scheduled task runs at 05:00, 07:00 and 08:30
+    # Copenhagen (TASK.md). This runs later so the two never overlap; every run is safe
+    # to repeat (it only adds what is missing). 10:00 UTC = 11:00 Copenhagen in winter.
+    - cron: '0 10 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
