@@ -301,15 +301,19 @@ def send_slack(text: str) -> bool:
 # HubSpot
 # --------------------------------------------------------------------------- #
 class HubSpot:
-    def __init__(self, token: str):
+    def __init__(self, token: str | None):
+        # None: the cloud environment's network secret adds the Authorization header
+        # for api.hubapi.com, so the token never sits in this session.
         self.token = token
 
     def call(self, method: str, path: str, body: dict | None = None, query: dict | None = None):
         url = API + path + ("?" + urllib.parse.urlencode(query) if query else "")
         data = json.dumps(body).encode() if body is not None else None
         for attempt in range(6):
-            req = urllib.request.Request(url, data=data, method=method, headers={
-                "Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     raw = r.read()
@@ -529,10 +533,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.failure_post:
         return 0 if send_slack(failure_post_text(a.failure_post)) else 1
 
-    token = os.environ.get("HUBSPOT_ACCESS_TOKEN")
+    token = os.environ.get("HUBSPOT_ACCESS_TOKEN") or None
     if not token:
-        print("HUBSPOT_ACCESS_TOKEN is not set", file=sys.stderr)
-        return 2
+        # Claude cloud environment: a network secret for api.hubapi.com adds the header.
+        # Anywhere else, HubSpot answers 401 and the run fails (-> failure post).
+        print("hubspot: no HUBSPOT_ACCESS_TOKEN, relying on the network secret")
     now = (datetime.fromisoformat(a.now).replace(tzinfo=CPH) if a.now
            else datetime.now(timezone.utc))
     today = now.astimezone(CPH).date()

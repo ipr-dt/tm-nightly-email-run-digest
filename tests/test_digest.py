@@ -224,5 +224,35 @@ class Slack(unittest.TestCase):
         self.assertFalse(dg.send_slack("x"))
 
 
+class Auth(unittest.TestCase):
+    """The token header is sent only when the script has a token (else the network secret adds it)."""
+
+    def headers_sent(self, token):
+        sent = {}
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"{}"
+
+        def fake_urlopen(req, timeout=None):
+            sent.update({k.lower(): v for k, v in req.header_items()})
+            return Resp()
+
+        orig = dg.urllib.request.urlopen
+        dg.urllib.request.urlopen = fake_urlopen
+        try:
+            dg.HubSpot(token).call("GET", "/x")
+        finally:
+            dg.urllib.request.urlopen = orig
+        return sent
+
+    def test_with_token(self):
+        self.assertEqual(self.headers_sent("abc")["authorization"], "Bearer abc")
+
+    def test_without_token(self):
+        self.assertNotIn("authorization", self.headers_sent(None))
+
+
 if __name__ == "__main__":
     unittest.main()
