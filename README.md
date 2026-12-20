@@ -20,7 +20,8 @@ Plan and decisions: [Notion – Collect all Trademark skipped Invoice / RNOT in 
 
 - No data in the repo. Test data uses made-up companies and refs.
 - Logs show counts only, never case refs, company names or email text (Actions logs of a public repo are public).
-- Secrets: `HUBSPOT_ACCESS_TOKEN` (private app token with `conversations.read` and `tickets`; if it is ever rotated, update it here too) and `SLACK_WEBHOOK_URL` (#trademark-ops incoming webhook).
+- Claude cloud environment `tm-nightly-run`: the HubSpot token is a **network secret** for `api.hubapi.com` (header `Authorization`, prefix `Bearer`), so sessions never see it; `HUBSPOT_ACCESS_TOKEN` is left unset there. `SLACK_WEBHOOK_URL` is an environment variable.
+- GitHub secrets (until cutover): `HUBSPOT_ACCESS_TOKEN` (private app token with `conversations.read` and `tickets`; if it is ever rotated, update it here too) and `SLACK_WEBHOOK_URL` (#trademark-ops incoming webhook).
 
 ## Run it
 
